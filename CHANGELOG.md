@@ -11,6 +11,8 @@ Formato basado en [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y 
 
 ### Corregido
 
+- Actualización de locales al cumplir tres horas con la app activa, al regresar del segundo plano o al recuperar la conexión. La petición espera la fuente y conserva la fecha anterior si falla.
+- Ubicación actual como primera opción al iniciar; la última zona manual queda como respaldo y se evita mostrar copias offline de otras zonas.
 - Enlace de atribución de OpenStreetMap en el mapa.
 - Resumen ejecutivo del README y formato de la documentación.
 - Validaciones de release alineadas con CI, con publicación limitada a commits integrados en `main`.

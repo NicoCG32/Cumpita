@@ -15,7 +15,7 @@ El núcleo de Cumpita calcula distancias, combina fuentes y limita la vigencia d
 | Detección por permanencia           | Al menos 5 min a menos de 40 m; precisión GPS como máximo 60 m                                                           | `index.tsx`, solo con la aplicación abierta              |
 | Sugerencia potencialmente duplicada | Nombre parecido en 400 m o misma categoría en 40 m                                                                       | `SuggestPlace.tsx`, advertencia, no bloqueo definitivo   |
 | Aviso «voy en camino»               | Registro con vencimiento de 45 min                                                                                       | `push.functions.ts` y migración `0005`                   |
-| Caché de lugares                    | Fresca hasta 6 h                                                                                                         | `places.functions.ts`                                    |
+| Caché de lugares                    | Se reconsulta la fuente al cumplir 3 h; las peticiones de una misma zona comparten la actualización                      | `places.functions.ts`, `places-cache.ts`                 |
 | Caché de turnos                     | Fresca hasta 2 h                                                                                                         | `turnos-live.ts`                                         |
 | Carga lenta                         | Mensaje y opción de reintento al cabo de 8 s                                                                             | `index.tsx`                                              |
 

@@ -22,9 +22,11 @@ import {
   LogOut,
 } from "lucide-react";
 import { lovable } from "@/integrations/lovable";
-import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { getNearbyPlaces, logClientEvent } from "@/lib/places.functions";
+import { logClientEvent } from "@/lib/places.functions";
+import { useAppLocation } from "@/hooks/use-app-location";
+import { useNearbyPlaces } from "@/hooks/use-nearby-places";
+import { zoneCacheKey } from "@/lib/places-cache";
 import {
   ZONES,
   distanceM,
@@ -147,23 +149,33 @@ const badgeFor = (points: number) =>
         : "🌱 Cumpita Novato";
 
 function Index() {
-  const [loc, setLoc] = useState<{ name: string; lat: number; lng: number }>(ZONES[0]!);
-  const [locating, setLocating] = useState(false);
+  const {
+    loc,
+    ready: locationReady,
+    locating,
+    gpsOn,
+    userPos,
+    updatePosition: setUserPos,
+    locate,
+    selectZone,
+    error: locationError,
+  } = useAppLocation();
   const [filter, setFilter] = useState<Filter>("all");
   const { favs, toggle: toggleFav } = useFavorites();
   const [cat, setCat] = useState<Category | "any">("any");
   const [reports, setReports] = useState<Report[]>([]);
   const [now, setNow] = useState(Date.now());
   const [zoneOpen, setZoneOpen] = useState(false);
-  const [gpsOn, setGpsOn] = useState(false);
-  const [userPos, setUserPos] = useState<{ lat: number; lng: number } | null>(null);
   const [user, setUser] = useState<User | null>(null);
   const [subs, setSubs] = useState<Set<string>>(new Set());
   const [alerts, setAlerts] = useState<Alert[]>([]);
   const [bellOpen, setBellOpen] = useState(false);
   const [top, setTop] = useState<TopCumpita[]>([]);
   const [offline, setOffline] = useState(false);
-  const [cached, setCached] = useState<Place[] | null>(null);
+  const [cached, setCached] = useState<{
+    loc: { lat: number; lng: number };
+    places: Place[];
+  } | null>(null);
   const [tags, setTags] = useState<TagRow[]>([]);
   const [nick, setNick] = useState("");
   const [editNick, setEditNick] = useState(false);
@@ -180,7 +192,13 @@ function Index() {
   }, [onboard]);
   useEffect(() => {
     if (!localStorage.getItem(ONBOARD_KEY)) setOnboard(true);
-  }, []);
+    else locate();
+  }, [locate]);
+  useEffect(() => {
+    if (!locationError) return;
+    toast.error(locationError);
+    if (!locationReady) setZoneOpen(true);
+  }, [locationError, locationReady]);
   useEffect(() => {
     const saved = localStorage.getItem("cumpita-theme");
     const h = new Date().getHours();
@@ -336,32 +354,6 @@ function Index() {
       supabase.removeChannel(channel);
     };
   }, [user]);
-
-  const locate = () => {
-    if (!navigator.geolocation) {
-      toast.error("Tu navegador no permite usar la ubicación. Elige tu zona manualmente.");
-      return;
-    }
-    setLocating(true);
-    navigator.geolocation.getCurrentPosition(
-      (p) => {
-        const me = { lat: p.coords.latitude, lng: p.coords.longitude };
-        setLoc({ name: "Tu ubicación", ...me });
-        setUserPos(me);
-        setLocating(false);
-        setGpsOn(true);
-      },
-      (err) => {
-        setLocating(false);
-        toast.error(
-          err.code === 1
-            ? "Sin permiso de ubicación. Actívalo en los ajustes del navegador o elige tu zona manualmente."
-            : "No pudimos ubicarte ahora. Prueba de nuevo o elige tu zona manualmente.",
-        );
-      },
-      { timeout: 8000, maximumAge: 60000 },
-    );
-  };
 
   const awardPoint = async (u: User) => {
     const { data } = await supabase
@@ -637,13 +629,8 @@ function Index() {
     summary: string;
   } | null>(null);
   const [proposing, setProposing] = useState<string | null>(null);
-  const fetchPlaces = useServerFn(getNearbyPlaces);
   const logEvent = useServerFn(logClientEvent);
-  const { data, isLoading, isError, refetch } = useQuery({
-    queryKey: ["places", loc.lat.toFixed(3), loc.lng.toFixed(3)],
-    queryFn: () => fetchPlaces({ data: { lat: loc.lat, lng: loc.lng } }),
-    staleTime: 10 * 60 * 1000,
-  });
+  const { data, isLoading, isFetching, isError, refetch } = useNearbyPlaces(loc, locationReady);
   const [slow, setSlow] = useState(false);
   useEffect(() => {
     if (!isLoading) {
@@ -670,29 +657,33 @@ function Index() {
       try {
         localStorage.setItem(
           CACHE_KEY,
-          JSON.stringify({ loc, places: data.places, ts: Date.now() }),
+          JSON.stringify({ loc, places: data.places, meta: data.meta }),
         );
       } catch {
         /* sin espacio */
       }
       setOffline(false);
     }
-  }, [data]);
+  }, [data, loc]);
   useEffect(() => {
     if (!isError) return;
     try {
       const raw = localStorage.getItem(CACHE_KEY);
       if (raw) {
-        const c = JSON.parse(raw) as { places: Place[] };
-        setCached(c.places);
-        setOffline(true);
+        const c = JSON.parse(raw) as { loc?: { lat: number; lng: number }; places: Place[] };
+        if (c.loc && zoneCacheKey(c.loc.lat, c.loc.lng) === zoneCacheKey(loc.lat, loc.lng)) {
+          setCached({ loc: c.loc, places: c.places });
+          setOffline(true);
+        }
       }
     } catch {
       /* caché inválido */
     }
-  }, [isError]);
+  }, [isError, loc.lat, loc.lng]);
 
-  const places = data?.places ?? cached ?? [];
+  const cachedHere =
+    cached && zoneCacheKey(cached.loc.lat, cached.loc.lng) === zoneCacheKey(loc.lat, loc.lng);
+  const places = data?.places ?? (cachedHere ? cached.places : []);
   const live = data?.live ?? false;
   const liveList = places.filter((p) => p.liveTurno);
 
@@ -853,10 +844,10 @@ function Index() {
       { enableHighAccuracy: true, maximumAge: 30000 },
     );
     return () => navigator.geolocation.clearWatch(w);
-  }, [gpsOn, user]);
+  }, [gpsOn, user, setUserPos]);
   const fmtDate = (iso: string) =>
     new Date(iso).toLocaleDateString("es-CL", { day: "numeric", month: "short", year: "numeric" });
-  const cityName = loc.lat > -25 ? "Calama" : "La Serena";
+  const cityName = loc.name === "Tu ubicación" ? "tu ubicación" : loc.name.split(" · ")[0];
   const unread = alerts.filter((a) => !a.read_at).length;
   const myPoints = user ? top.find((t) => t.is_me) : null;
 
@@ -879,7 +870,8 @@ function Index() {
           onDone={({ zone, gps }) => {
             setOnboard(false);
             if (gps) locate();
-            else setLoc(zone ?? ZONES[0]!);
+            else if (zone) selectZone(zone);
+            else locate();
           }}
         />
       )}
@@ -1000,8 +992,12 @@ function Index() {
               setZoneOpen(false);
             }}
           >
-            <LocateFixed />
-            {gpsOn ? "Actualizar mi ubicación" : "Usar mi ubicación"}
+            {locating ? <Loader2 className="animate-spin" /> : <LocateFixed />}
+            {locating
+              ? "Buscando tu ubicación…"
+              : gpsOn
+                ? "Actualizar mi ubicación"
+                : "Usar mi ubicación actual"}
           </Button>
           {["Calama", "La Serena", "Coquimbo"].map((c) => (
             <section key={c} className="mt-5">
@@ -1013,7 +1009,7 @@ function Index() {
                     variant={loc.name === z.name ? "default" : "secondary"}
                     size="sm"
                     onClick={() => {
-                      setLoc(z);
+                      selectZone(z);
                       setZoneOpen(false);
                     }}
                   >
@@ -1239,7 +1235,7 @@ function Index() {
       <InstallBanner />
 
       <main className="space-y-3 px-4 pt-2">
-        {offline && (
+        {offline && cachedHere && (
           <p className="flex items-center gap-2 rounded-2xl bg-muted p-3 text-xs font-semibold text-muted-foreground">
             <WifiOff className="h-4 w-4" />
             Sin conexión: mostrando los últimos datos que cargamos.
@@ -1290,9 +1286,10 @@ function Index() {
             </a>
           ))}
         {(cat === "any" || cat === "farmacia") &&
+          locationReady &&
           !live &&
           !isLoading &&
-          loc.lat > -25 &&
+          distanceM(loc, ZONES[0]!) < 25000 &&
           (() => {
             const t = calamaTurnoHoy(new Date(now));
             return (
@@ -1314,12 +1311,16 @@ function Index() {
               </a>
             );
           })()}
-        {!live && !isLoading && loc.lat < -25 && filter === "turno" && (
-          <p className="rounded-2xl bg-muted p-4 text-sm text-muted-foreground">
-            No pudimos obtener los turnos de La Serena en este momento. Intenta de nuevo en unos
-            minutos.
-          </p>
-        )}
+        {locationReady &&
+          !live &&
+          !isLoading &&
+          distanceM(loc, ZONES[0]!) >= 25000 &&
+          filter === "turno" && (
+            <p className="rounded-2xl bg-muted p-4 text-sm text-muted-foreground">
+              No pudimos obtener los turnos de esta zona en este momento. Intenta de nuevo en unos
+              minutos.
+            </p>
+          )}
         {ai && (
           <div className="rounded-2xl border border-primary/40 bg-primary/5 p-3 text-sm">
             <p className="flex items-center gap-1.5 font-semibold">
@@ -1342,6 +1343,20 @@ function Index() {
             </button>
           </div>
         )}
+        {!locationReady && (
+          <div role="status" className="rounded-2xl border bg-card p-4 text-sm">
+            <p>
+              {locating
+                ? "Buscando tu ubicación…"
+                : "Elige una ubicación para ver locales cercanos."}
+            </p>
+            {!locating && (
+              <Button variant="outline" className="mt-2" onClick={() => setZoneOpen(true)}>
+                Elegir ubicación
+              </Button>
+            )}
+          </div>
+        )}
         {isLoading && slow && (
           <div role="status" className="rounded-2xl border bg-card p-4 text-sm">
             <p className="font-semibold">La conexión está tardando más de lo habitual.</p>
@@ -1361,7 +1376,7 @@ function Index() {
             {data.meta.placesAt
               ? `Locales: datos de hace ${ago(now - data.meta.placesAt)}`
               : "Locales: solo fuente oficial"}
-            {data.meta.stale ? " (actualizando)" : ""}
+            {isFetching ? " (actualizando)" : data.meta.stale ? " (última copia guardada)" : ""}
           </p>
         )}
         {isLoading &&
@@ -1378,7 +1393,7 @@ function Index() {
               <div className="shimmer mt-3 h-16 rounded-xl" />
             </div>
           ))}
-        {isError && !offline && (
+        {isError && !(offline && cachedHere) && (
           <div className="py-16 text-center text-muted-foreground">
             <p>No pudimos cargar los locales.</p>
             <button onClick={retry} className="mt-3 font-semibold text-primary">
@@ -1386,13 +1401,13 @@ function Index() {
             </button>
           </div>
         )}
-        {!isLoading && !isError && !ai && list.length === 0 && (
+        {locationReady && !isLoading && !isError && !ai && list.length === 0 && (
           <div className="py-16 text-center text-muted-foreground">
             <p>Nada por aquí con esos filtros.</p>
             <p className="mt-1 text-xs">Prueba con “Todas” o cambia de zona.</p>
           </div>
         )}
-        {view === "map" && !isLoading && (
+        {locationReady && view === "map" && !isLoading && (
           <div className="animate-fade-up">
             <ClientOnly fallback={<div className="h-[65vh] rounded-2xl bg-muted" />}>
               <Suspense
@@ -1781,11 +1796,13 @@ function Index() {
           })}
         </div>
       </nav>
-      <SuggestPlace
-        city={loc.name}
-        pos={userPos ?? { lat: loc.lat, lng: loc.lng }}
-        places={places}
-      />
+      {locationReady && (
+        <SuggestPlace
+          city={loc.name}
+          pos={userPos ?? { lat: loc.lat, lng: loc.lng }}
+          places={places}
+        />
+      )}
       <div className="h-16" />
       <p className="px-4 pt-6 text-center text-xs text-muted-foreground">
         Datos: MINSAL (farmacias y horarios), SEREMI de Salud (turnos de Calama), OpenStreetMap y

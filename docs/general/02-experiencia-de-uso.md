@@ -2,7 +2,7 @@
 
 ## De la duda al local
 
-Al entrar por primera vez se presenta un recorrido de tres pasos: elegir una zona o el GPS, conocer la lógica comunitaria y escoger un apodo. Luego se llega al feed. En visitas posteriores el asistente inicial se omite según una marca guardada en el navegador.
+Al entrar por primera vez se presenta un recorrido de tres pasos: elegir una zona o el GPS, conocer la lógica comunitaria y escoger un apodo. La ubicación actual aparece como opción predeterminada. En visitas posteriores se intenta recuperar el GPS antes de consultar locales. Si no está disponible, se usa la última zona elegida manualmente o se pide seleccionar una.
 
 ```mermaid
 flowchart TD

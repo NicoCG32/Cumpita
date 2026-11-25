@@ -31,11 +31,13 @@ sequenceDiagram
     U->>UI: Cambia zona o consulta cerca
     UI->>API: lat, lng
     API->>CACHE: Buscar zona redondeada
-    alt Caché vigente (< 6 h)
+    alt Caché vigente (< 3 h)
         CACHE-->>API: Lista guardada
     else Caché antigua disponible
-        CACHE-->>API: Lista anterior marcada stale
-        API-->>SOURCE: Intentar refresco asíncrono
+        CACHE-->>API: Lista anterior disponible como respaldo
+        API->>SOURCE: Consultar fuente y esperar el resultado
+        SOURCE-->>API: Lista actualizada o error
+        API->>CACHE: Guardar datos y fecha si la consulta fue válida
     else Sin caché
         API->>SOURCE: Consultar fuente
         SOURCE-->>API: Lugares o error
@@ -50,7 +52,7 @@ sequenceDiagram
     UI-->>U: Feed o mensaje de error / copia local
 ```
 
-En caso de caché antigua, el código **intenta** refrescar en segundo plano; su finalización depende de la duración permitida por el runtime. No es una tarea persistente garantizada por una cola. Del mismo modo, los `Promise.race` de consultas auxiliares limitan cuánto espera el agregado, pero no necesariamente cancelan la petición externa subyacente.
+Cuando los datos cumplen tres horas, la petición espera la consulta a la fuente. Las peticiones simultáneas de una zona comparten esa actualización dentro del mismo proceso. Si la fuente falla, se conserva la copia con su fecha original y se reintenta después de cinco minutos. La app comprueba el vencimiento mientras está visible y al recuperar la conexión o volver del segundo plano. Los proveedores tienen límites de tiempo; las consultas auxiliares también limitan cuánto espera el agregado.
 
 ## Comportamiento cuando falla algo
 
@@ -59,7 +61,7 @@ flowchart TD
     A[Consulta de una zona] --> B{¿Caché fresca?}
     B -->|Sí| C[Devolverla]
     B -->|No| D{¿Caché antigua?}
-    D -->|Sí| E[Devolverla como antigua e intentar refrescar]
+    D -->|Sí| E[Esperar una consulta; conservar copia si falla]
     D -->|No| F[Consultar proveedor]
     F --> G{¿Hay lugares?}
     G -->|Sí| H[Guardar y devolver]

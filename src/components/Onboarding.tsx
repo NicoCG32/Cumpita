@@ -16,14 +16,14 @@ export function Onboarding({
 }) {
   const [step, setStep] = useState(0);
   const [zone, setZone] = useState<Zone | null>(null);
-  const [gps, setGps] = useState(false);
+  const [gps, setGps] = useState(true);
   const [nick, setNick] = useState(randomNick);
 
-  const finish = () => {
+  const finish = (choice = { zone, gps }) => {
     localStorage.setItem(ONBOARD_KEY, "1");
     localStorage.setItem("cumpita-nick", nick.trim().slice(0, 20));
     navigator.vibrate?.([15, 40, 15]);
-    onDone({ zone, gps, nick: nick.trim().slice(0, 20) });
+    onDone({ ...choice, nick: nick.trim().slice(0, 20) });
   };
   const next = () => {
     navigator.vibrate?.(10);
@@ -31,7 +31,7 @@ export function Onboarding({
   };
 
   return (
-    <div className="bg-night fixed inset-0 z-[100] flex flex-col overflow-y-auto bg-background px-6 pb-8 pt-10">
+    <div className="bg-night fixed inset-0 z-[600] flex flex-col overflow-y-auto bg-background px-6 pb-8 pt-10">
       <div className="mx-auto flex w-full max-w-md flex-1 flex-col">
         <div className="flex gap-1.5">
           {[0, 1, 2].map((i) => (
@@ -61,6 +61,17 @@ export function Onboarding({
               <p className="mt-8 text-sm font-bold uppercase tracking-wide text-muted-foreground">
                 ¿Dónde andas?
               </p>
+              <button
+                onClick={() => {
+                  setGps(true);
+                  setZone(null);
+                }}
+                aria-pressed={gps}
+                className={`mt-3 flex items-center justify-center gap-2 rounded-2xl border-2 bg-card p-3 text-sm font-semibold ${gps ? "border-primary" : "border-transparent"}`}
+              >
+                <LocateFixed className="h-4 w-4 text-primary" />
+                Usar mi ubicación actual (GPS)
+              </button>
               <div className="mt-3 grid grid-cols-3 gap-2">
                 {(
                   [
@@ -73,6 +84,7 @@ export function Onboarding({
                   return (
                     <button
                       key={c}
+                      aria-pressed={sel}
                       onClick={() => {
                         setGps(false);
                         setZone(ZONES.find((z) => z.city === c)!);
@@ -86,16 +98,6 @@ export function Onboarding({
                   );
                 })}
               </div>
-              <button
-                onClick={() => {
-                  setGps(true);
-                  setZone(null);
-                }}
-                className={`mt-3 flex items-center justify-center gap-2 rounded-2xl border-2 bg-card p-3 text-sm font-semibold ${gps ? "border-primary" : "border-transparent"}`}
-              >
-                <LocateFixed className="h-4 w-4 text-primary" />
-                Usar mi ubicación (GPS)
-              </button>
             </>
           )}
 
@@ -168,7 +170,7 @@ export function Onboarding({
 
         <button
           disabled={step === 0 && !zone && !gps}
-          onClick={step < 2 ? next : finish}
+          onClick={step < 2 ? next : () => finish()}
           className="mt-8 flex items-center justify-center gap-2 rounded-2xl bg-primary py-4 font-display text-lg font-bold text-primary-foreground shadow-lg disabled:opacity-40"
         >
           {step < 2 ? "Siguiente" : "¡Vamos, cumpita!"}
@@ -177,8 +179,7 @@ export function Onboarding({
         {step === 0 && (
           <button
             onClick={() => {
-              setZone(ZONES[0]!);
-              finish();
+              finish({ zone: null, gps: true });
             }}
             className="mt-3 text-sm text-muted-foreground underline"
           >

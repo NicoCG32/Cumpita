@@ -1,5 +1,6 @@
 import type { Json } from "@/integrations/supabase/types";
 import { distanceM, type Place } from "./places";
+import { PLACES_RETRY_MS } from "./places-freshness";
 
 /** Turnos en vivo leídos del boletín diario MINSAL publicado por mifarmaciadeturno.cl (datos JSON-LD). */
 const CITIES = [
@@ -9,6 +10,8 @@ const CITIES = [
 ];
 const TTL = 2 * 60 * 60 * 1000;
 const cache = new Map<string, { at: number; data: Place[] }>();
+const pending = new Map<string, Promise<Place[] | null>>();
+const retryAfter = new Map<string, number>();
 
 const title = (s: string) =>
   s
@@ -33,6 +36,7 @@ interface PharmacyList {
 
 async function scrape(slug: string): Promise<Place[]> {
   const res = await fetch(`https://www.mifarmaciadeturno.cl/farmacia-de-turno-${slug}`, {
+    signal: AbortSignal.timeout(8000),
     headers: { "User-Agent": "Mozilla/5.0 (compatible; CumpitaApp/1.0)", Accept: "text/html" },
   });
   if (!res.ok) throw new Error("turnos " + res.status);
@@ -93,6 +97,7 @@ async function dbGet(slug: string): Promise<{ at: number; data: Place[] } | null
       .from("places_cache")
       .select("places, updated_at")
       .eq("key", `turnos:${slug}`)
+      .abortSignal(AbortSignal.timeout(5000))
       .maybeSingle();
     return data
       ? { at: new Date(data.updated_at).getTime(), data: data.places as unknown as Place[] }
@@ -113,6 +118,18 @@ export const TURNO_SLUGS = CITIES.map((c) => c.slug);
 
 /** force = ignora la caché (lo usa la tarea programada). Guarda el último resultado válido en la base. */
 export async function cityTurnos(slug: string, force = false): Promise<Place[] | null> {
+  const running = pending.get(slug);
+  if (running) return running;
+  const task = loadCityTurnos(slug, force);
+  pending.set(slug, task);
+  try {
+    return await task;
+  } finally {
+    pending.delete(slug);
+  }
+}
+
+async function loadCityTurnos(slug: string, force: boolean): Promise<Place[] | null> {
   let hit = cache.get(slug);
   if (!hit && !force) {
     const d = await dbGet(slug);
@@ -122,6 +139,7 @@ export async function cityTurnos(slug: string, force = false): Promise<Place[] |
     }
   }
   if (!force && hit && Date.now() - hit.at < TTL) return hit.data;
+  if (!force && Date.now() < (retryAfter.get(slug) ?? 0)) return hit?.data ?? null;
   const t0 = Date.now();
   const { logOps } = await import("./ops.server");
   try {
@@ -129,19 +147,24 @@ export async function cityTurnos(slug: string, force = false): Promise<Place[] |
     if (!data.length) throw new Error("sin turnos en la página");
     const at = Date.now();
     cache.set(slug, { at, data });
+    retryAfter.delete(slug);
     void logOps("source", `turnos:${slug}`, true, at - t0);
     try {
       const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-      await supabaseAdmin.from("places_cache").upsert({
-        key: `turnos:${slug}`,
-        places: data as unknown as Json,
-        updated_at: new Date(at).toISOString(),
-      });
+      await supabaseAdmin
+        .from("places_cache")
+        .upsert({
+          key: `turnos:${slug}`,
+          places: data as unknown as Json,
+          updated_at: new Date(at).toISOString(),
+        })
+        .abortSignal(AbortSignal.timeout(3000));
     } catch {
       /* ignore */
     }
     return data;
   } catch (e) {
+    retryAfter.set(slug, Date.now() + PLACES_RETRY_MS);
     void logOps(
       "source",
       `turnos:${slug}`,

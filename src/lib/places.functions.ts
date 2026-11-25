@@ -7,6 +7,8 @@ import { applyHours, type ApprovedHours } from "./botillerias";
 import { liveTurnos, mergeTurnos, turnosAt, citySlugsNear } from "./turnos-live";
 import { ZONES } from "./places";
 import { asCategory, osmCategory } from "./categories";
+import { createPlacesLoader, zoneCacheKey, type PlacesBase } from "./places-cache";
+import { isPlacesStale } from "./places-freshness";
 
 interface OsmResponse {
   elements: {
@@ -129,6 +131,7 @@ async function fromGoogle(lat: number, lng: number, key: string): Promise<Place[
   const search = async (type: string) => {
     const res = await fetch("https://places.googleapis.com/v1/places:searchNearby", {
       method: "POST",
+      signal: AbortSignal.timeout(12000),
       headers: {
         "Content-Type": "application/json",
         "X-Goog-Api-Key": key,
@@ -184,20 +187,20 @@ async function fromGoogle(lat: number, lng: number, key: string): Promise<Place[
   ];
 }
 
-const FRESH_MS = 6 * 60 * 60 * 1000;
 const mem = new Map<string, { at: number; places: Place[] }>();
 
 async function cacheGet(key: string): Promise<{ at: number; places: Place[] } | null> {
   const m = mem.get(key);
-  if (m) return m;
+  if (m && !isPlacesStale(m.at)) return m;
   try {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { data } = await supabaseAdmin
       .from("places_cache")
       .select("places, updated_at")
       .eq("key", key)
+      .abortSignal(AbortSignal.timeout(5000))
       .maybeSingle();
-    if (!data) return null;
+    if (!data) return m ?? null;
     const v = {
       at: new Date(data.updated_at).getTime(),
       places: data.places as unknown as Place[],
@@ -205,17 +208,18 @@ async function cacheGet(key: string): Promise<{ at: number; places: Place[] } | 
     mem.set(key, v);
     return v;
   } catch {
-    return null;
+    return m ?? null;
   }
 }
 
-async function cacheSet(key: string, places: Place[]) {
-  mem.set(key, { at: Date.now(), places });
+async function cacheSet(key: string, places: Place[], at = Date.now()) {
+  mem.set(key, { at, places });
   try {
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     await supabaseAdmin
       .from("places_cache")
-      .upsert({ key, places: places as unknown as Json, updated_at: new Date().toISOString() });
+      .upsert({ key, places: places as unknown as Json, updated_at: new Date(at).toISOString() })
+      .abortSignal(AbortSignal.timeout(5000));
   } catch {
     /* ignore */
   }
@@ -233,33 +237,16 @@ async function fetchFresh(lat: number, lng: number): Promise<Place[]> {
   return mergeMinsal(await fromOsm(lat, lng));
 }
 
-const refreshing = new Set<string>();
+const loadPlaces = createPlacesLoader({ read: cacheGet, write: cacheSet, fetch: fetchFresh });
 const withTimeout = <T>(p: Promise<T>, ms: number, fallback: T): Promise<T> =>
   Promise.race([p, new Promise<T>((r) => setTimeout(() => r(fallback), ms))]);
 
-type Base = { places: Place[]; at: number | null; stale: boolean };
-const zoneKey = (lat: number, lng: number) => `v3:${lat.toFixed(2)},${lng.toFixed(2)}`;
+const zoneKey = zoneCacheKey;
 
-async function base(lat: number, lng: number): Promise<Base> {
+async function base(lat: number, lng: number): Promise<PlacesBase> {
   const ck = zoneKey(lat, lng);
-  const cached = await cacheGet(ck);
-  if (cached && Date.now() - cached.at < FRESH_MS)
-    return { places: cached.places, at: cached.at, stale: false };
-  if (cached) {
-    // Datos guardados al instante; se refrescan en segundo plano.
-    if (!refreshing.has(ck)) {
-      refreshing.add(ck);
-      void fetchFresh(lat, lng)
-        .then((f) => (f.length ? cacheSet(ck, f) : undefined))
-        .catch(() => {})
-        .finally(() => refreshing.delete(ck));
-    }
-    return { places: cached.places, at: cached.at, stale: true };
-  }
   try {
-    const fresh = await fetchFresh(lat, lng);
-    if (fresh.length) await cacheSet(ck, fresh);
-    return { places: fresh, at: Date.now(), stale: false };
+    return await loadPlaces(lat, lng);
   } catch (e) {
     const { logOps } = await import("./ops.server");
     const legacy = await cacheGet(ck.slice(3));
@@ -380,11 +367,11 @@ async function allPlaces(lat: number, lng: number) {
   const [raw, community, turnos, approved, hidden] = await Promise.all([
     base(lat, lng),
     withTimeout(communityPlaces(lat, lng), 5000, []),
-    withTimeout(liveTurnos(lat, lng), 8000, null as Awaited<ReturnType<typeof liveTurnos>> | null),
+    liveTurnos(lat, lng),
     withTimeout(approvedHours(), 5000, []),
     withTimeout(hiddenIds(), 5000, new Set<string>()),
   ]);
-  const places = raw.places.filter((p) => !hidden.has(p.id));
+  const places = raw.places.filter((p) => !hidden.has(p.id) && distanceM(p, { lat, lng }) <= 4000);
   const extra = community.filter(
     (c) => !hidden.has(c.id) && !places.some((p) => distanceM(p, c) < 40),
   );
@@ -394,7 +381,7 @@ async function allPlaces(lat: number, lng: number) {
     .filter((x): x is number => x != null);
   const meta: PlacesMeta = {
     placesAt: raw.at,
-    stale: raw.stale,
+    stale: raw.stale || ts.some((at) => isPlacesStale(at)),
     turnosAt: ts.length ? Math.min(...ts) : null,
   };
   return turnos
